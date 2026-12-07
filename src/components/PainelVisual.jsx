@@ -239,6 +239,28 @@ export default function PainelVisual({ state, dispatch, vocab, config }) {
   );
 }
 
+// "i" discreto ao lado de cada falta: mostra o tipo e converte entre regular
+// e sem antecedência (a regra de reposição muda na hora).
+function TipoFaltaInfo({ falta, dispatch }) {
+  const [aberto, setAberto] = useState(false);
+  const sem = !!falta.semAntecedencia;
+  return (
+    <>
+      <button type="button" onClick={() => setAberto((v) => !v)} title="Tipo da falta" aria-label="Tipo da falta"
+        className="ml-auto w-5 h-5 rounded-full border border-gray-300 text-gray-400 hover:text-gray-600 text-xs font-serif italic leading-none flex items-center justify-center">i</button>
+      {aberto && (
+        <div className="basis-full mt-1 bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs font-normal text-gray-600 flex items-center justify-between gap-2 flex-wrap">
+          <span>Tipo: <span className="font-medium text-gray-800">{sem ? 'sem antecedência' : 'regular'}</span></span>
+          <button type="button" onClick={() => dispatch({ type: 'CONVERTER_TIPO_FALTA', id: falta.id })}
+            className="px-2 py-1 rounded-md border border-blue-200 text-blue-600 hover:bg-blue-50 font-medium">
+            Converter para {sem ? 'regular' : 'sem antecedência'}
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
 // ---- Modal de detalhes ----
 export function DetalheModal({ det, setDet, state, dispatch, vocab, config, td, in7 }) {
   if (!det) return null;
@@ -251,7 +273,9 @@ export function DetalheModal({ det, setDet, state, dispatch, vocab, config, td, 
     title = `${obj.alunoNome} — ${lblDe(obj.turmaId)}`;
     body = (
       <div className="space-y-2">
-        {[...obj.faltas].sort((a, b) => a.datas[0].localeCompare(b.datas[0])).map((f) => {
+        {[...obj.faltas].sort((a, b) => a.datas[0].localeCompare(b.datas[0])).map((f0) => {
+          // Lê a falta atual do estado: depois de converter, o modal reflete na hora.
+          const f = arr(state.faltas).find((x) => x.id === f0.id) || f0;
           const exp = getFaltaExpiry(f, config);
           const expirando = exp >= td && exp <= in7;
           return (
@@ -260,6 +284,7 @@ export function DetalheModal({ det, setDet, state, dispatch, vocab, config, td, 
                 📅 {fmtBRFull(f.datas[0])}
                 {f.semAntecedencia && <span className="text-xs font-medium px-1.5 py-0.5 rounded-full bg-orange-100 text-orange-700">sem antecedência</span>}
                 {f.cancelamentoId && <span className="text-xs font-medium px-1.5 py-0.5 rounded-full bg-red-100 text-red-700">{vocab.aula} cancelada</span>}
+                <TipoFaltaInfo falta={f} dispatch={dispatch} />
               </div>
               <div className="text-gray-500 mt-0.5">
                 Expira em: {fmtBRFull(exp)}

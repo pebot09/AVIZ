@@ -4,7 +4,7 @@
 
 import { genId, arr, getTurmaLabel, turmaShortLabel, EXTENSO, formatHorario, getFaltaEarliest, getFaltaExpiry, faltaExpirada, fmtBR, fmtBRFull, todayStr, getMesNome, dateToStr, parseDate, TURMA_EXTRA_ID, faltasDoMes } from './helpers.js';
 import { isFeriado, isRecesso, mesEhRecesso, getClassDatesInRange } from './calendario.js';
-import { computeVagasExtras, fmtDatesText, stripVagasCanceladas } from './reposicao.js';
+import { computeVagasExtras, fmtDatesText, stripVagasCanceladas, destinoReposicaoAoCancelar } from './reposicao.js';
 import { computeResumoDia } from './resumo.js';
 
 export const EMPTY_STATE = {
@@ -348,8 +348,54 @@ export function reducer(state, action, config) {
     case 'CANCEL_FALTA': {
       const falta = state.faltas.find((f) => f.id === action.id);
       if (!falta) return state;
+      const tdCf = todayStr();
       let newVagas = state.vagas.filter((v) => v.faltaId !== falta.id);
       let newRepos = state.reposicoes;
+      let faltasBase = state.faltas;
+      let ausBase = state.ausencias;
+      let credBase = arr(state.creditos);
+      let sufixo = '';
+      // Reposição da própria falta: nenhuma reposição pode apontar para uma
+      // falta que deixou de existir.
+      const destino = destinoReposicaoAoCancelar(state, falta, config, tdCf);
+      if (destino.tipo !== 'nenhuma') {
+        const repo = destino.repo;
+        const semFalta = { faltaId: null, semFaltaVinculada: true, observacao: 'Reposição sem falta vinculada — verificar' };
+        if (destino.tipo === 'realizada') {
+          newRepos = newRepos.map((r) => (r.id === repo.id ? { ...r, ...semFalta } : r));
+          sufixo = ' — reposição já feita mantida, sem falta vinculada';
+        } else if (destino.tipo === 'credito') {
+          const d = destino.direito;
+          const limpa = { faltaId: null, ausenciaId: null, creditoId: null, semFaltaVinculada: false, observacao: null };
+          if (d.kind === 'falta') {
+            faltasBase = faltasBase.map((f) => (f.id === d.id ? { ...f, status: 'marcada', reposicaoId: repo.id } : f));
+            newRepos = newRepos.map((r) => (r.id === repo.id ? { ...r, ...limpa, faltaId: d.id, tipo: 'reposicao' } : r));
+            const outra = state.faltas.find((f) => f.id === d.id);
+            sufixo = ` — reposição de ${fmtBRFull(repo.dataReposicao)} passou para a falta de ${fmtBRFull(arr(outra?.datas)[0] || '')}`;
+          } else if (d.kind === 'ferias') {
+            ausBase = ausBase.map((a) => (a.id === d.id ? { ...a, creditoUsado: true } : a));
+            newRepos = newRepos.map((r) => (r.id === repo.id ? { ...r, ...limpa, ausenciaId: d.id, tipo: 'reposicao_ferias' } : r));
+            sufixo = ` — reposição de ${fmtBRFull(repo.dataReposicao)} passou para o crédito de férias`;
+          } else {
+            credBase = credBase.map((c) => (c.id === d.id ? { ...c, usado: true } : c));
+            newRepos = newRepos.map((r) => (r.id === repo.id ? { ...r, ...limpa, creditoId: d.id, tipo: 'reposicao_credito' } : r));
+            sufixo = ` — reposição de ${fmtBRFull(repo.dataReposicao)} passou para o crédito extra`;
+          }
+        } else {
+          // Sem outro crédito: quem cancela escolhe. Sem escolha, nada muda.
+          if (action.repoSemCredito === 'manter') {
+            newRepos = newRepos.map((r) => (r.id === repo.id ? { ...r, ...semFalta } : r));
+            sufixo = ` — reposição de ${fmtBRFull(repo.dataReposicao)} mantida, sem falta vinculada`;
+          } else if (action.repoSemCredito === 'cancelar') {
+            newRepos = newRepos.filter((r) => r.id !== repo.id);
+            if (repo.vagaConsumedFaltaId) newVagas = [...newVagas, { id: genId('v'), turmaId: repo.turmaReposicaoId, data: repo.dataReposicao, faltaId: repo.vagaConsumedFaltaId }];
+            if (repo.vagaConsumedAusenciaId) newVagas = [...newVagas, { id: genId('vf'), turmaId: repo.turmaReposicaoId, data: repo.dataReposicao, tipo: 'ferias', ausenciaId: repo.vagaConsumedAusenciaId }];
+            sufixo = ` — reposição de ${fmtBRFull(repo.dataReposicao)} cancelada (vaga liberada)`;
+          } else {
+            return state;
+          }
+        }
+      }
       const repoVinc = state.reposicoes.find((r) => r.vagaConsumedFaltaId === falta.id);
       if (repoVinc) {
         const outraVaga = newVagas.find((v) => v.turmaId === repoVinc.turmaReposicaoId && v.data === repoVinc.dataReposicao);
@@ -360,10 +406,34 @@ export function reducer(state, action, config) {
           newRepos = newRepos.map((r) => (r.id === repoVinc.id ? { ...r, vagaConsumedFaltaId: null } : r));
         }
       }
-      const newFaltas = state.faltas.filter((f) => f.id !== falta.id);
-      const vagasFinal = computeVagasExtras(state.turmas, newFaltas, newRepos, newVagas, todayStr(), state.ausencias, config);
-      next = { ...state, faltas: newFaltas, vagas: vagasFinal, reposicoes: newRepos };
-      next.log = addLog(state.log, autor, `Cancelou falta de ${falta.alunoNome} (${getTurmaLabel(state.turmas, falta.turmaId)}) — ${fmtBRFull(falta.datas[0])}`, action.origem);
+      const newFaltas = faltasBase.filter((f) => f.id !== falta.id);
+      const vagasFinal = computeVagasExtras(state.turmas, newFaltas, newRepos, newVagas, tdCf, ausBase, config);
+      next = { ...state, faltas: newFaltas, vagas: vagasFinal, reposicoes: newRepos, ausencias: ausBase, creditos: credBase };
+      // Dia já congelado no Resumo do Dia: o aluno volta para "Presentes".
+      const resumos = state.resumosDiarios && typeof state.resumosDiarios === 'object' ? state.resumosDiarios : {};
+      let resumosNovos = null;
+      arr(falta.datas).filter((d) => d < tdCf && resumos[d]).forEach((d) => {
+        const r = resumos[d];
+        let mexeu = false;
+        const turmas = arr(r.turmas).map((t) => {
+          if (t.turmaId !== falta.turmaId || !arr(t.faltaram).includes(falta.alunoNome)) return t;
+          mexeu = true;
+          return { ...t, faltaram: arr(t.faltaram).filter((n) => n !== falta.alunoNome), presentes: [...arr(t.presentes), falta.alunoNome], esperados: (Number(t.esperados) || 0) + 1, ajustadoEm: new Date().toISOString() };
+        });
+        if (mexeu) { resumosNovos = resumosNovos || { ...resumos }; resumosNovos[d] = { ...r, turmas }; }
+      });
+      if (resumosNovos) next.resumosDiarios = resumosNovos;
+      next.log = addLog(state.log, autor, `Cancelou falta de ${falta.alunoNome} (${getTurmaLabel(state.turmas, falta.turmaId)}) — ${fmtBRFull(falta.datas[0])}${sufixo}`, action.origem);
+      break;
+    }
+
+    case 'CONVERTER_TIPO_FALTA': {
+      // Regular ⇄ sem antecedência. A regra de reposição muda na hora.
+      const falta = state.faltas.find((f) => f.id === action.id);
+      if (!falta) return state;
+      const semAnt = !falta.semAntecedencia;
+      next = { ...state, faltas: state.faltas.map((f) => (f.id === falta.id ? { ...f, semAntecedencia: semAnt } : f)) };
+      next.log = addLog(state.log, autor, `Converteu falta de ${falta.alunoNome} (${getTurmaLabel(state.turmas, falta.turmaId)}) — ${fmtBRFull(arr(falta.datas)[0] || '')}: ${semAnt ? 'regular → sem antecedência' : 'sem antecedência → regular'}`, action.origem);
       break;
     }
 

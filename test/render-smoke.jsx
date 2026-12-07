@@ -170,5 +170,18 @@ for (const [nome, el] of casos) {
     console.log(`  ERRO ${nome}: ${e.message}`);
   }
 }
+// Conteúdo novo: "i" do tipo da falta no detalhe e "ajustado depois" no resumo congelado.
+const contem = (nome, el, txt, dataForcada = null) => {
+  globalThis.__DATA_FORCADA__ = dataForcada;
+  const html = renderToString(el);
+  if (!html.includes(txt)) { falhas++; console.log(`  ERRO ${nome}: faltou "${txt}"`); } else console.log(`  ok  ${nome}`);
+};
+if (gFalta) contem('det:falta tem "i"', <DetalheModal det={{ tipo: 'falta', obj: gFalta.obj }} setDet={noop} state={s} dispatch={noop} vocab={vocab} config={config} td={_td} in7={_in7} />, 'Tipo da falta');
+else { falhas++; console.log('  ERRO det:falta não montado'); }
+{
+  const dia = '2020-01-06';
+  const sAj = { ...s, resumosDiarios: { ...s.resumosDiarios, [dia]: { data: dia, geradoEm: '2020-01-07T00:00:00Z', turmas: [{ turmaId: turma.id, cancelada: false, presentes: ['Bia'], faltaram: [], ferias: [], repondo: [], esperados: 1, ajustadoEm: '2026-01-01T00:00:00Z' }] } } };
+  contem('ResumoDia ajustado', <ResumoDia state={sAj} vocab={vocab} config={config} />, 'ajustado depois', dia);
+}
 console.log(falhas ? `\n❌ ${falhas} componente(s) quebraram` : '\n✅ todos renderizaram');
 process.exit(falhas ? 1 : 0);

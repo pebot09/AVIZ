@@ -294,7 +294,15 @@ export function acaoDoAluno(pedido, acesso, state, config) {
       if (falta.cancelamentoId) {
         return { ok: false, erro: 'Falta de aula cancelada pela escola não pode ser cancelada.' };
       }
-      return { ok: true, acao: base };
+      // Falta passada ou com reposição marcada: só a escola cancela.
+      if (falta.status === 'marcada') {
+        return { ok: false, erro: 'Você já tem uma reposição marcada para esta falta. Cancele a reposição primeiro.' };
+      }
+      const inicio = getClassDatetime(falta.turmaId, arr(falta.datas)[0], arr(state.turmas));
+      if ((inicio && Date.now() >= inicio.getTime()) || arr(falta.datas)[0] < todayStr()) {
+        return { ok: false, erro: 'O horário desta aula já passou.' };
+      }
+      return { ok: true, acao: { ...base, repoSemCredito: undefined } };
     }
 
     case 'ADD_REPOSICAO':

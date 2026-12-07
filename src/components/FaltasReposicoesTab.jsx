@@ -10,6 +10,7 @@ import {
 } from '../domain/calendario.js';
 import {
   reposicaoRights, pickReposicaoRight, rightToActionFields, calcOccupancy, fmtDatesText,
+  destinoReposicaoAoCancelar,
 } from '../domain/reposicao.js';
 import { cap } from '../domain/vocab.js';
 import ConfirmModal from './ConfirmModal.jsx';
@@ -24,7 +25,7 @@ export default function FaltasReposicoesTab({ state, dispatch, vocab, config }) 
 
   const groups = [
     { key: 'faltas', label: 'Faltas', color: 'amber', tabs: ['Registrar', 'Cancelar'],
-      content: [<TabRegistrarFalta state={state} dispatch={dispatch} vocab={vocab} config={config} />, <TabCancelarFalta state={state} dispatch={dispatch} vocab={vocab} />] },
+      content: [<TabRegistrarFalta state={state} dispatch={dispatch} vocab={vocab} config={config} />, <TabCancelarFalta state={state} dispatch={dispatch} vocab={vocab} config={config} />] },
     { key: 'reposicoes', label: 'Reposições', color: 'blue', tabs: ['Registrar', 'Cancelar'],
       content: [<TabRegistrarReposicao state={state} dispatch={dispatch} vocab={vocab} config={config} />, <TabCancelarReposicao state={state} dispatch={dispatch} vocab={vocab} />] },
     { key: 'ferias', label: 'Férias', color: 'green', tabs: ['Ausência Programada'],
@@ -424,45 +425,65 @@ function TabRegistrarReposicao({ state, dispatch, vocab, config }) {
   );
 }
 
-function TabCancelarFalta({ state, dispatch, vocab }) {
+function TabCancelarFalta({ state, dispatch, vocab, config }) {
   const [turmaId, setTurmaId] = useState('');
   const [alunoNome, setAlunoNome] = useState('');
   const [faltaId, setFaltaId] = useState('');
+  const [antigas, setAntigas] = useState(false);
+  const [escolha, setEscolha] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [success, setSuccess] = useState('');
   const td = todayStr();
 
   // Faltas de aula cancelada (com cancelamentoId) não entram: elas pertencem ao
   // cancelamento e só se desfazem reativando a aula (não individualmente).
-  const faltasFuturas = useMemo(() => state.faltas.filter((f) => f.status === 'pendente' && !f.cancelamentoId && f.datas[0] >= td), [state.faltas, td]);
-  const turmas = useMemo(() => { const ids = new Set(faltasFuturas.map((f) => f.turmaId)); return sortTurmas(state.turmas.filter((t) => ids.has(t.id))); }, [faltasFuturas, state.turmas]);
-  const alunos = useMemo(() => (!turmaId ? [] : [...new Set(faltasFuturas.filter((f) => f.turmaId === turmaId).map((f) => f.alunoNome))].sort((a, b) => a.localeCompare(b, 'pt'))), [turmaId, faltasFuturas]);
-  const faltas = useMemo(() => (!turmaId || !alunoNome ? [] : faltasFuturas.filter((f) => f.turmaId === turmaId && f.alunoNome === alunoNome).sort((a, b) => a.datas[0].localeCompare(b.datas[0]))), [turmaId, alunoNome, faltasFuturas]);
+  // "antigas" troca a lista para as faltas de dias que já passaram.
+  const ativas = useMemo(() => state.faltas.filter((f) => (f.status === 'pendente' || f.status === 'marcada') && !f.cancelamentoId
+    && (antigas ? f.datas[0] < td : f.datas[0] >= td)), [state.faltas, td, antigas]);
+  const turmas = useMemo(() => { const ids = new Set(ativas.map((f) => f.turmaId)); return sortTurmas(state.turmas.filter((t) => ids.has(t.id))); }, [ativas, state.turmas]);
+  const alunos = useMemo(() => (!turmaId ? [] : [...new Set(ativas.filter((f) => f.turmaId === turmaId).map((f) => f.alunoNome))].sort((a, b) => a.localeCompare(b, 'pt'))), [turmaId, ativas]);
+  const faltas = useMemo(() => (!turmaId || !alunoNome ? [] : ativas.filter((f) => f.turmaId === turmaId && f.alunoNome === alunoNome).sort((a, b) => a.datas[0].localeCompare(b.datas[0]))), [turmaId, alunoNome, ativas]);
   const falta = faltas.find((f) => f.id === faltaId);
   const repoVinc = falta ? state.reposicoes.find((r) => r.vagaConsumedFaltaId === falta.id) : null;
   const outraVaga = repoVinc ? state.vagas.find((v) => v.turmaId === repoVinc.turmaReposicaoId && v.data === repoVinc.dataReposicao && v.faltaId !== falta.id) : null;
+  const destino = useMemo(() => (falta ? destinoReposicaoAoCancelar(state, falta, config, td) : null), [state, falta, config, td]);
+  const resumoCongelado = !!(falta && falta.datas[0] < td && state.resumosDiarios?.[falta.datas[0]]);
+  const precisaEscolha = destino?.tipo === 'semCredito';
+  const podeCancelar = !!falta && (!precisaEscolha || !!escolha);
+
+  const limpar = () => { setTurmaId(''); setAlunoNome(''); setFaltaId(''); setEscolha(''); setConfirm(false); };
+  const trocarAntigas = () => { setAntigas((v) => !v); limpar(); };
 
   const handleCancel = () => {
-    dispatch({ type: 'CANCEL_FALTA', id: faltaId });
+    dispatch({ type: 'CANCEL_FALTA', id: faltaId, ...(precisaEscolha ? { repoSemCredito: escolha } : {}) });
     setSuccess(`Falta de ${alunoNome} em ${fmtBRFull(falta.datas[0])} cancelada.`);
-    setTurmaId(''); setAlunoNome(''); setFaltaId(''); setConfirm(false);
+    limpar();
     setTimeout(() => setSuccess(''), 4000);
+  };
+
+  const rotuloDireito = (d) => {
+    if (d.kind === 'falta') { const f = state.faltas.find((x) => x.id === d.id); return `a falta de ${fmtBRFull(arr(f?.datas)[0] || '')}`; }
+    return d.kind === 'ferias' ? 'o crédito de férias' : 'o crédito extra';
   };
 
   return (
     <div className="space-y-4">
-      <h3 className="font-semibold text-gray-700">Cancelar Falta</h3>
+      <div className="flex items-center justify-between">
+        <h3 className="font-semibold text-gray-700">Cancelar Falta{antigas ? ' antiga' : ''}</h3>
+        <button type="button" onClick={trocarAntigas} className="text-xs text-gray-400 hover:text-gray-600 underline">{antigas ? 'próximas' : 'antigas'}</button>
+      </div>
       <div>
         <label className="block text-sm font-medium text-gray-700 mb-1">{cap(vocab.turma)}</label>
-        <select value={turmaId} onChange={(e) => { setTurmaId(e.target.value); setAlunoNome(''); setFaltaId(''); }} className="w-full border border-gray-300 rounded-lg px-3 py-2">
+        <select value={turmaId} onChange={(e) => { setTurmaId(e.target.value); setAlunoNome(''); setFaltaId(''); setEscolha(''); }} className="w-full border border-gray-300 rounded-lg px-3 py-2">
           <option value="">— Selecione —</option>
           {turmas.map((t) => <option key={t.id} value={t.id}>{getTurmaLabel(state.turmas, t.id)}</option>)}
         </select>
+        {turmas.length === 0 && <p className="text-gray-400 text-sm mt-1">{antigas ? 'Nenhuma falta antiga ativa.' : 'Nenhuma falta futura.'}</p>}
       </div>
       {turmaId && (
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">{cap(vocab.aluno)}</label>
-          <select value={alunoNome} onChange={(e) => { setAlunoNome(e.target.value); setFaltaId(''); }} className="w-full border border-gray-300 rounded-lg px-3 py-2">
+          <select value={alunoNome} onChange={(e) => { setAlunoNome(e.target.value); setFaltaId(''); setEscolha(''); }} className="w-full border border-gray-300 rounded-lg px-3 py-2">
             <option value="">— Selecione —</option>
             {alunos.map((a) => <option key={a} value={a}>{a}</option>)}
           </select>
@@ -471,9 +492,9 @@ function TabCancelarFalta({ state, dispatch, vocab }) {
       {alunoNome && (
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">Falta</label>
-          <select value={faltaId} onChange={(e) => setFaltaId(e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2">
+          <select value={faltaId} onChange={(e) => { setFaltaId(e.target.value); setEscolha(''); }} className="w-full border border-gray-300 rounded-lg px-3 py-2">
             <option value="">— Selecione —</option>
-            {faltas.map((f) => <option key={f.id} value={f.id}>{fmtBRFull(f.datas[0])}</option>)}
+            {faltas.map((f) => <option key={f.id} value={f.id}>{fmtBRFull(f.datas[0])}{f.status === 'marcada' ? ' · reposição marcada' : ''}</option>)}
           </select>
         </div>
       )}
@@ -482,6 +503,15 @@ function TabCancelarFalta({ state, dispatch, vocab }) {
           <div><span className="font-medium">{cap(vocab.aluno)}:</span> {falta.alunoNome}</div>
           <div><span className="font-medium">Data:</span> {fmtBRFull(falta.datas[0])}</div>
           <div><span className="font-medium">{cap(vocab.turma)}:</span> {getTurmaLabel(state.turmas, falta.turmaId)}</div>
+          {resumoCongelado && (
+            <div className="mt-1 text-xs px-2 py-1 rounded bg-blue-50 text-blue-700">No Resumo do Dia, {falta.alunoNome} volta para Presentes (marcado como ajustado).</div>
+          )}
+          {destino?.tipo === 'realizada' && (
+            <div className="mt-1 text-xs px-2 py-1 rounded bg-blue-50 text-blue-700">A reposição de {fmtBRFull(destino.repo.dataReposicao)} já aconteceu e fica registrada, sem falta vinculada.</div>
+          )}
+          {destino?.tipo === 'credito' && (
+            <div className="mt-1 text-xs px-2 py-1 rounded bg-amber-50 text-amber-700">A reposição de {fmtBRFull(destino.repo.dataReposicao)} continua marcada e passa a usar {rotuloDireito(destino.direito)}.</div>
+          )}
           {repoVinc && (
             <div className={`mt-1 text-xs px-2 py-1 rounded ${outraVaga ? 'bg-amber-50 text-amber-700' : 'bg-orange-50 text-orange-700'}`}>
               {outraVaga ? `A reposição de ${repoVinc.alunoNome} em ${fmtBRFull(repoVinc.dataReposicao)} será vinculada a outra vaga.` : `A reposição de ${repoVinc.alunoNome} em ${fmtBRFull(repoVinc.dataReposicao)} ficará sem vaga vinculada.`}
@@ -489,8 +519,21 @@ function TabCancelarFalta({ state, dispatch, vocab }) {
           )}
         </div>
       )}
+      {precisaEscolha && (
+        <div className="border border-orange-200 bg-orange-50 rounded-lg p-3 text-sm space-y-2">
+          <div className="text-orange-800">{falta.alunoNome} tem reposição marcada em {fmtBRFull(destino.repo.dataReposicao)} ({getTurmaLabel(state.turmas, destino.repo.turmaReposicaoId)}) e não tem outro crédito. O que fazer com ela?</div>
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input type="radio" name="repoSemCredito" checked={escolha === 'manter'} onChange={() => setEscolha('manter')} className="mt-0.5" />
+            <span>Manter a reposição, sem falta vinculada</span>
+          </label>
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input type="radio" name="repoSemCredito" checked={escolha === 'cancelar'} onChange={() => setEscolha('cancelar')} className="mt-0.5" />
+            <span>Cancelar a reposição (a vaga fica livre)</span>
+          </label>
+        </div>
+      )}
       {success && <div className="bg-green-50 text-green-700 rounded-lg px-4 py-3 text-sm font-medium">{success}</div>}
-      <button onClick={() => setConfirm(true)} disabled={!faltaId} className="w-full py-2.5 bg-red-600 text-white rounded-lg font-medium hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed">Cancelar Falta</button>
+      <button onClick={() => setConfirm(true)} disabled={!podeCancelar} className="w-full py-2.5 bg-red-600 text-white rounded-lg font-medium hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed">Cancelar Falta</button>
       {confirm && falta && <ConfirmModal title="Cancelar falta?" danger message={`Cancelar a falta de ${falta.alunoNome} em ${fmtBRFull(falta.datas[0])}?`} onConfirm={handleCancel} onCancel={() => setConfirm(false)} confirmLabel="Cancelar falta" />}
     </div>
   );
