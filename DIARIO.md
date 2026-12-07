@@ -5,6 +5,31 @@ data, o que foi feito, o que ficou pendente e o próximo passo.
 
 ---
 
+## 2026-12-07 — Cancelar falta antiga / com reposição e converter tipo de falta
+
+- Pedido do Pedro: trazer do outro app duas mudanças, adaptadas ao AVIZ.
+- Feito:
+  - Faltas → Cancelar falta: link discreto "antigas" lista as faltas ativas
+    de dias passados. Faltas com reposição marcada agora aparecem e podem ser
+    canceladas.
+  - Se a falta tem reposição marcada: com outro crédito (falta, férias ou
+    crédito extra) a reposição passa para o que vence antes (aviso na tela);
+    sem crédito, escolha obrigatória entre manter a reposição sem falta
+    vinculada ou cancelá-la (a vaga volta); reposição já feita fica, sem
+    falta vinculada. Nenhuma reposição aponta para falta inexistente.
+  - Dia passado com Resumo do Dia congelado: o aluno volta para Presentes e
+    a turma mostra "ajustado depois".
+  - Painel → toque no aluno → "i" em cada falta: mostra o tipo e "Converter
+    para …" (regular ⇄ sem antecedência). Vale na hora.
+  - Tudo vai para o histórico.
+  - Aluno continua sem poder cancelar falta passada ou com reposição — agora
+    também recusado no servidor, não só na tela.
+  - De passagem: teste quebrava quando o dia caía em feriado (12/10).
+- Não portado: "Desfazer" (o AVIZ não tem desfazer).
+- Próximo passo: Pedro testar no celular (ver resumo da sessão).
+
+---
+
 ## 2026-11-08 — Tutorial em PDF: sombras cinzas no iPhone
 
 - Pedro: no GitHub o PDF ficava perfeito, mas baixado e aberto no iPhone

@@ -76,6 +76,7 @@ export default function ResumoDia({ state, vocab, config }) {
                     {item.cancelada
                       ? <span className="text-red-500 font-normal">🚫 {vocab.aula} cancelada</span>
                       : <span className="text-gray-400 font-normal">({item.esperados})</span>}
+                    {item.ajustadoEm && <span className="ml-1 text-xs font-normal text-blue-500" title="Uma falta deste dia foi cancelada depois">· ajustado depois</span>}
                   </div>
                   {!item.cancelada && presentes.length > 0 && (
                     <div className="text-sm text-gray-600"><span className="text-gray-400 text-xs">Presentes&nbsp;&nbsp;</span>{presentes.join(', ')}</div>

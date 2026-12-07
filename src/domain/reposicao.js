@@ -149,3 +149,26 @@ export function computeVagasExtras(turmas, faltas, reposicoes, vagasBase, td, au
   });
   return vagas;
 }
+
+// ---- Cancelar uma falta que já tem reposição marcada ----
+//
+// Para onde vai a reposição atrelada à falta que está sendo cancelada:
+//   { tipo: 'nenhuma' }                       a falta não tem reposição
+//   { tipo: 'realizada', repo }               já aconteceu: fica sem falta vinculada
+//   { tipo: 'credito', repo, direito }        passa a usar o crédito que vence antes
+//                                             (outra falta, férias ou crédito extra)
+//   { tipo: 'semCredito', repo }              não há crédito: a escola escolhe entre
+//                                             manter (sem falta) ou cancelar a reposição
+export function destinoReposicaoAoCancelar(state, falta, config, td) {
+  const repo = arr(state.reposicoes).find((r) => (falta.reposicaoId && r.id === falta.reposicaoId) || r.faltaId === falta.id);
+  if (!repo) return { tipo: 'nenhuma' };
+  if (repo.realizada) return { tipo: 'realizada', repo };
+  const direitos = reposicaoRights(state, falta.alunoNome, falta.turmaId, td, config).filter((d) => !(d.kind === 'falta' && d.id === falta.id));
+  // Falta sem antecedência só vale se a reposição cai dentro da janela final.
+  const janela = Number(config?.regras?.semAntecedenciaJanela) || 0;
+  const inicio = getClassDatetime(repo.turmaReposicaoId, repo.dataReposicao, state.turmas);
+  const criadaEm = repo.criadoEm ? new Date(repo.criadoEm).getTime() : Date.now();
+  const dentroJanela = !!inicio && janela > 0 && (inicio.getTime() - criadaEm) / 3600000 <= janela;
+  const direito = pickReposicaoRight(direitos, dentroJanela);
+  return direito ? { tipo: 'credito', repo, direito } : { tipo: 'semCredito', repo };
+}

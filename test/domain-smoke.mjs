@@ -3,7 +3,7 @@ import { computeResumoDia } from '../src/domain/resumo.js';
 import { construirDados } from '../src/domain/painel.js';
 import { todayStr, dateToStr, TURMA_EXTRA_ID, turmaShortLabel, turmaEncontros, logEhDoAluno } from '../src/domain/helpers.js';
 import { getNextOccurrences, horarioNaData, getClassDatetime, isDataBloqueada } from '../src/domain/calendario.js';
-import { fatiaAluno } from '../src/domain/fatiaAluno.js';
+import { fatiaAluno, acaoDoAluno } from '../src/domain/fatiaAluno.js';
 import { primeirosPassos, guiaConcluido } from '../src/domain/primeirosPassos.js';
 import { lerListaDeAlunos, limparNome } from '../src/domain/listaAlunos.js';
 import { OPCOES_ABERTURA_VAGA_EXTRA, ABERTURA_HORAS } from '../src/domain/reposicao.js';
@@ -33,7 +33,7 @@ console.assert(turmaShortLabel(turma) === 'Ter/Qui 09h', 'label multi-dia errado
 d({ type: 'ADD_ALUNO', turmaId: turma.id, nome: 'Bia' });
 d({ type: 'ADD_ALUNO', turmaId: turma.id, nome: 'Caio' });
 
-const proximas = getNextOccurrences(turma, 4);
+const proximas = getNextOccurrences(turma, 8).filter((x) => !isDataBloqueada(x, config)).slice(0, 4); // pula feriado (ex.: 12/10)
 console.log('próximas 4 datas:', proximas.join(' '));
 console.assert(proximas.length === 4, 'devia gerar 4 datas');
 
@@ -347,6 +347,96 @@ if (dataResumo) {
   ];
   for (const [t, n, l, e] of casos) console.assert(logEhDoAluno(t, n, l) === e, `histórico: "${t}" para ${n} devia ser ${e}`);
   console.log('histórico por nome + turma ok');
+}
+
+
+// --- cancelar falta com reposição atrelada / falta antiga / converter tipo ---
+{
+  let b = normalizeState({});
+  const bd = (a) => { b = reducer(b, a, config, 'Prof'); };
+  bd({ type: 'ADD_TURMA', encontros: [{ diaSemana: 'segunda', hora: 9, minuto: 0 }], capacidade: 7 });
+  bd({ type: 'ADD_TURMA', encontros: [{ diaSemana: 'sexta', hora: 18, minuto: 0 }], capacidade: 7 });
+  const [tA, tB] = b.turmas.filter((t) => t.id !== TURMA_EXTRA_ID);
+  bd({ type: 'ADD_ALUNO', turmaId: tA.id, nome: 'Bia' });
+  bd({ type: 'ADD_ALUNO', turmaId: tA.id, nome: 'Caio' });
+  const [dA1, dA2] = getNextOccurrences(tA, 6).filter((x) => !isDataBloqueada(x, config));
+  const dB = getNextOccurrences(tB, 6).filter((x) => !isDataBloqueada(x, config))[1];
+  const agora = new Date().toISOString();
+  const falta = (id, data, extra = {}) => ({ id, alunoNome: 'Bia', turmaId: tA.id, datas: [data], status: 'pendente', semAntecedencia: false, reposicaoId: null, criadoEm: agora, ...extra });
+  const repo = (extra = {}) => ({ id: 'R1', alunoNome: 'Bia', turmaOrigemId: tA.id, faltaId: 'F1', dataReposicao: dB, turmaReposicaoId: tB.id, tipo: 'reposicao', realizada: false, vagaConsumedFaltaId: null, criadoEm: agora, ...extra });
+  const base = { ...b, faltas: [falta('F1', dA1, { status: 'marcada', reposicaoId: 'R1' })], reposicoes: [repo()], vagas: [] };
+  const semOrfa = (st) => st.reposicoes.every((r) => !r.faltaId || st.faltas.some((f) => f.id === r.faltaId));
+  const cf = (st, extra = {}) => reducer(st, { type: 'CANCEL_FALTA', id: 'F1', ...extra }, config, 'Prof');
+
+  // outro crédito = outra falta pendente → a reposição passa para ela
+  {
+    const st = cf({ ...base, faltas: [...base.faltas, falta('F2', dA2)] });
+    const f2 = st.faltas.find((f) => f.id === 'F2'); const r = st.reposicoes.find((x) => x.id === 'R1');
+    console.assert(!st.faltas.some((f) => f.id === 'F1'), 'F1 devia sumir');
+    console.assert(f2.status === 'marcada' && f2.reposicaoId === 'R1' && r.faltaId === 'F2', 'reposição devia passar para F2');
+    console.assert(/passou para a falta/.test(st.log[0].descricao), 'log devia contar a troca: ' + st.log[0].descricao);
+    console.assert(semOrfa(st), 'reposição órfã');
+  }
+  // crédito de férias
+  {
+    const aus = { id: 'A1', alunoNome: 'Bia', turmaId: tA.id, tipo: 'ferias', mesAno: dA1.slice(0, 7), creditoReposicao: 1, creditoUsado: false };
+    const st = cf({ ...base, ausencias: [aus] });
+    const r = st.reposicoes.find((x) => x.id === 'R1');
+    console.assert(r && r.tipo === 'reposicao_ferias' && r.ausenciaId === 'A1' && !r.faltaId, 'reposição devia usar férias');
+    console.assert(st.ausencias[0].creditoUsado === true, 'crédito de férias devia ser usado');
+  }
+  // crédito extra
+  {
+    const st = cf({ ...base, creditos: [{ id: 'C1', alunoNome: 'Bia', turmaId: tA.id, usado: false, dataExpiracao: '2999-01-01' }] });
+    const r = st.reposicoes.find((x) => x.id === 'R1');
+    console.assert(r && r.tipo === 'reposicao_credito' && r.creditoId === 'C1' && !r.faltaId, 'reposição devia usar crédito extra');
+    console.assert(st.creditos[0].usado === true, 'crédito extra devia ser usado');
+  }
+  // sem crédito: exige escolha
+  {
+    console.assert(cf(base) === base, 'sem crédito e sem escolha, nada muda');
+    const m = cf(base, { repoSemCredito: 'manter' });
+    const r = m.reposicoes.find((x) => x.id === 'R1');
+    console.assert(r && !r.faltaId && r.semFaltaVinculada, 'manter: reposição sem falta vinculada');
+    console.assert(!m.faltas.length && semOrfa(m), 'manter: falta some');
+    const c = cf({ ...base, reposicoes: [repo({ vagaConsumedFaltaId: 'FX' })] }, { repoSemCredito: 'cancelar' });
+    console.assert(!c.reposicoes.length, 'cancelar: reposição removida');
+    console.assert(c.vagas.some((v) => v.turmaId === tB.id && v.data === dB && v.faltaId === 'FX'), 'cancelar: vaga volta');
+    console.assert(/cancelada \(vaga liberada\)/.test(c.log[0].descricao), 'log do cancelar');
+  }
+  // reposição já feita fica, sem falta
+  {
+    const st = cf({ ...base, reposicoes: [repo({ realizada: true })] });
+    const r = st.reposicoes.find((x) => x.id === 'R1');
+    console.assert(r && r.realizada && !r.faltaId && r.semFaltaVinculada, 'realizada fica sem falta');
+  }
+  // falta antiga com resumo congelado: volta para Presentes
+  {
+    const passado = '2020-01-06';
+    const congelado = { [passado]: { data: passado, geradoEm: agora, turmas: [{ turmaId: tA.id, cancelada: false, presentes: ['Caio'], faltaram: ['Bia'], ferias: [], repondo: [], esperados: 1 }] } };
+    const st0 = { ...b, faltas: [falta('F1', passado)], reposicoes: [], resumosDiarios: congelado };
+    const st = cf(st0);
+    const t = st.resumosDiarios[passado].turmas[0];
+    console.assert(!st.faltas.length, 'falta antiga cancelada');
+    console.assert(t.presentes.includes('Bia') && !t.faltaram.includes('Bia') && t.esperados === 2 && t.ajustadoEm, 'resumo ajustado: ' + JSON.stringify(t));
+    console.assert(st0.resumosDiarios[passado].turmas[0].faltaram.includes('Bia'), 'estado anterior intacto');
+    // aluno não cancela falta antiga nem falta com reposição
+    const acesso = { alunoNome: 'Bia', turmaId: tA.id };
+    console.assert(!acaoDoAluno({ type: 'CANCEL_FALTA', id: 'F1' }, acesso, st0, config).ok, 'aluno não cancela falta passada');
+    console.assert(!acaoDoAluno({ type: 'CANCEL_FALTA', id: 'F1' }, acesso, base, config).ok, 'aluno não cancela falta com reposição');
+    const futura = { ...b, faltas: [falta('F1', dA2)] };
+    console.assert(acaoDoAluno({ type: 'CANCEL_FALTA', id: 'F1' }, acesso, futura, config).ok, 'aluno ainda cancela falta futura');
+  }
+  // converter tipo
+  {
+    const st0 = { ...b, faltas: [falta('F1', dA1)] };
+    const st = reducer(st0, { type: 'CONVERTER_TIPO_FALTA', id: 'F1' }, config, 'Prof');
+    console.assert(st.faltas[0].semAntecedencia === true, 'converteu para sem antecedência');
+    console.assert(/regular → sem antecedência/.test(st.log[0].descricao), 'log da conversão');
+    const volta = reducer(st, { type: 'CONVERTER_TIPO_FALTA', id: 'F1' }, config, 'Prof');
+    console.assert(volta.faltas[0].semAntecedencia === false && /sem antecedência → regular/.test(volta.log[0].descricao), 'converteu de volta');
+  }
+  console.log('cancelar falta com reposição / antiga / converter: ok');
 }
 
 console.log(process.exitCode ? '\n❌ smoke test falhou' : '\n✅ smoke test passou');
